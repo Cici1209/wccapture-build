@@ -4,7 +4,7 @@ set -e
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 \
   -isysroot "$SDK" -fobjc-arc -dynamiclib \
-  -framework Foundation -framework UIKit -lz \
+  -framework Foundation -framework UIKit -framework Security -lz \
   -install_name @executable_path/Frameworks/WCCapture.dylib \
   -o WCCapture.dylib WCCapture.m
 codesign -f -s - WCCapture.dylib

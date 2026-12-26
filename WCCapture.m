@@ -1,6 +1,7 @@
 // WCCapture.m
 // 注入微信的轻量抓包 dylib：hook NSURLSession，把原生请求/响应写进
 //   <WeChat Documents>/wccapture.jsonl（一行一个 JSON）
+// v2: 启动 0.5s 后 dump keychain 里 LiquidUI 相关的条目（type=kx，含 data 的 base64）
 // 启动约 3 秒后，若有新日志会弹窗：复制 / 分享（存文件或发微信）/ 清空。
 //
 // 只覆盖 App 进程内的 NSURLSession。H5 页面（WKWebView）的 fetch 走的是
@@ -10,6 +11,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <zlib.h>
+#import <Security/Security.h>
 
 #pragma mark - 文件输出
 
@@ -237,6 +239,34 @@ static void WCInstallHooks(void) {
     }
 }
 
+#pragma mark - 读 keychain（LiquidUI 的 kx 私钥）
+
+static void WCDumpKeychain(void) {
+    NSMutableDictionary *q = [NSMutableDictionary dictionary];
+    q[(__bridge id)kSecClass] = (__bridge id)kSecClassGenericPassword;
+    q[(__bridge id)kSecReturnAttributes] = @YES;
+    q[(__bridge id)kSecReturnData] = @YES;
+    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+    CFTypeRef result = NULL;
+    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &result);
+    if (st != errSecSuccess || !result) {
+        WCEmit(@{ @"t": @([[NSDate date] timeIntervalSince1970]), @"type": @"kx", @"data": @{ @"error": @(st) } });
+        return;
+    }
+    NSArray *items = (__bridge_transfer NSArray *)result;
+    for (NSDictionary *it in items) {
+        if (![it isKindOfClass:[NSDictionary class]]) continue;
+        NSString *svce = [it[(__bridge id)kSecAttrService] description] ?: @"";
+        NSString *acct = [it[(__bridge id)kSecAttrAccount] description] ?: @"";
+        NSString *low = [[svce stringByAppendingString:acct] lowercaseString];
+        if (!([low containsString:@"liquidui"] || [low containsString:@"lui"]
+              || [low containsString:@"store"] || [low containsString:@"kx"])) continue;
+        NSData *d = it[(__bridge id)kSecValueData];
+        NSString *b64 = d ? [d base64EncodedStringWithOptions:0] : @"";
+        WCEmit(@{ @"t": @([[NSDate date] timeIntervalSince1970]), @"type": @"kx", @"data": @{ @"svce": svce, @"acct": acct, @"data": b64 } });
+    }
+}
+
 #pragma mark - 启动弹窗（复制 / 分享 / 清空）
 
 static UIViewController *WCTopViewController(void) {
@@ -289,6 +319,9 @@ static void WCPromptExport(void) {
 
 __attribute__((constructor)) static void WCCaptureInit(void) {
     WCInstallHooks();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        WCDumpKeychain();
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         WCPromptExport();
     });

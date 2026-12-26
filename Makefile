@@ -4,7 +4,7 @@ TWEAK_NAME := WCCapture
 
 WCCapture_FILES := WCCapture.m
 WCCapture_CFLAGS := -fobjc-arc
-WCCapture_FRAMEWORKS := Foundation UIKit
+WCCapture_FRAMEWORKS := Foundation UIKit Security
 WCCapture_LDFLAGS := -lz
 
 include $(THEOS)/makefiles/common.mk
