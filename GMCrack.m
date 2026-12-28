@@ -382,7 +382,7 @@ static void GMPromptExport(void) {
         [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
         [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:lastKey];
     }]];
-    [ac addAction:[UIAlertAction title:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
     [top presentViewController:ac animated:YES completion:nil];
 }
 
