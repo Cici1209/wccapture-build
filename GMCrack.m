@@ -1,12 +1,10 @@
 // GMCrack.m — GIF Master 广告链路
-// v6: 去掉开屏广告（拦截 gif_master/splash load 不调原生）+ 假 reward 事件保留（主线程发）
-//     + 内存扫描（找 access_token= URL、vip_expired_at、ad-played 字串）
+// v6b: 修复 iOS SDK 编译（去掉 mach_vm.h / mach_vm_read_overwrite → 用 vm_read_overwrite）
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <Block.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <mach/vm_region.h>
 #include <string.h>
 
@@ -275,7 +273,7 @@ static void GMScanOne(NSString *needle, NSMutableSet *seen) {
                 while (cur < end) {
                     size_t chunk = (size_t)(end - cur) > CH ? CH : (size_t)(end - cur);
                     vm_size_t out = 0;
-                    if (mach_vm_read_overwrite(mach_task_self(), cur, (vm_size_t)chunk, (vm_address_t)buf, &out) == KERN_SUCCESS && out >= ndl) {
+                    if (vm_read_overwrite(mach_task_self(), cur, (vm_size_t)chunk, (vm_address_t)buf, &out) == KERN_SUCCESS && out >= ndl) {
                         for (size_t i = 0; i + ndl <= (size_t)out; i++) {
                             if (buf[i] == (uint8_t)nd[0] && memcmp(buf + i, nd, ndl) == 0) {
                                 GMReportMemContext((const char *)buf, (size_t)out, i, ndl, needle, seen);
