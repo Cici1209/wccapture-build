@@ -1,4 +1,5 @@
 // GMCrack.m — GIF Master 广告链路
+// v7: keep mem timer alive (static strong), scan RW regions only, memscan heartbeat
 // v6b: 修复 iOS SDK 编译（去掉 mach_vm.h / mach_vm_read_overwrite → 用 vm_read_overwrite）
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -223,6 +224,7 @@ static void GM_hook_invoke2(id self, SEL _cmd, NSString *method, id arguments, i
 
 
 static NSMutableSet *GMMemSeen = nil;
+static dispatch_source_t GMMemTimer = nil;
 
 static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t ndlen, NSString *needle, NSMutableSet *seen) {
     if (!seen) return;
@@ -238,7 +240,7 @@ static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t n
     tmp[n] = 0;
     NSString *text = [NSString stringWithUTF8String:tmp];
     if (!text) return;
-    if ([needle isEqualToString:@"access_token="] && ![text containsString:@"http"] && ![text containsString:@"/api"]) return;
+    if ([needle hasPrefix:@"access_token"] && ![text containsString:@"http"] && ![text containsString:@"/api"]) return;
     @synchronized (seen) {
         if ([seen containsObject:text]) return;
         if (seen.count > 300) return;
@@ -250,11 +252,12 @@ static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t n
              @"text": text});
 }
 
-static void GMScanOne(NSString *needle, NSMutableSet *seen) {
+static int GMScanOne(NSString *needle, NSMutableSet *seen) {
+    int hits = 0;
     const char *nd = needle.UTF8String;
-    if (!nd) return;
+    if (!nd) return 0;
     size_t ndl = strlen(nd);
-    if (ndl == 0) return;
+    if (ndl == 0) return 0;
     vm_address_t address = 0;
     const size_t CH = 1024 * 1024;
     for (int loops = 0; loops < 20000; loops++) {
@@ -265,7 +268,7 @@ static void GMScanOne(NSString *needle, NSMutableSet *seen) {
         kern_return_t kr = vm_region_64(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64,
                                         (vm_region_info_t)&info, &count, &obj);
         if (kr != KERN_SUCCESS) break;
-        if ((info.protection & VM_PROT_READ) && size > 4096) {
+        if ((info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE) && size > 4096) {
             vm_address_t cur = address;
             vm_address_t end = address + size;
             uint8_t *buf = malloc(CH);
@@ -277,6 +280,7 @@ static void GMScanOne(NSString *needle, NSMutableSet *seen) {
                         for (size_t i = 0; i + ndl <= (size_t)out; i++) {
                             if (buf[i] == (uint8_t)nd[0] && memcmp(buf + i, nd, ndl) == 0) {
                                 GMReportMemContext((const char *)buf, (size_t)out, i, ndl, needle, seen);
+                                hits++;
                             }
                         }
                     }
@@ -288,15 +292,23 @@ static void GMScanOne(NSString *needle, NSMutableSet *seen) {
         if (size == 0) break;
         address += size;
     }
+    return hits;
 }
 
 static void GMScanMemory(void) {
     @autoreleasepool {
+        static int round = 0;
+        round++;
         NSMutableSet *seen = GMMemSeen;
         if (!seen) { seen = [NSMutableSet new]; GMMemSeen = seen; }
-        GMScanOne(@"access_token=", seen);
-        GMScanOne(@"vip_expired_at", seen);
-        GMScanOne(@"ad-played", seen);
+        int hits = 0;
+        hits += GMScanOne(@"access_token=", seen);
+        hits += GMScanOne(@"access_token", seen);
+        hits += GMScanOne(@"vip_expired_at", seen);
+        hits += GMScanOne(@"ad-played", seen);
+        if (round == 1 || round % 10 == 0) {
+            GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]), @"type": @"memscan", @"round": @(round), @"hits": @(hits)});
+        }
     }
 }
 
@@ -370,17 +382,17 @@ static void GMPromptExport(void) {
         [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
         [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:lastKey];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction title:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
     [top presentViewController:ac animated:YES completion:nil];
 }
 
 __attribute__((constructor)) static void GMCrackInit(void) {
     GMInstallChannelHooks();
-    dispatch_source_t memTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
-    if (memTimer) {
-        dispatch_source_set_timer(memTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), (int64_t)(4 * NSEC_PER_SEC), (int64_t)(1 * NSEC_PER_SEC));
-        dispatch_source_set_event_handler(memTimer, ^{ GMScanMemory(); });
-        dispatch_resume(memTimer);
+    GMMemTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
+    if (GMMemTimer) {
+        dispatch_source_set_timer(GMMemTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), (int64_t)(4 * NSEC_PER_SEC), (int64_t)(1 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(GMMemTimer, ^{ GMScanMemory(); });
+        dispatch_resume(GMMemTimer);
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         GMDumpPrefs();
