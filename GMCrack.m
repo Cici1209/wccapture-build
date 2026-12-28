@@ -1,5 +1,7 @@
-// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）
+// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）v2
 // 注入后：通道名 / 方法 / 参数 → <Documents>/gmcrack.jsonl；启动 3 秒后弹窗（复制 / 分享 / 清空）
+// v2: 不再 swizzle initWithName:...（避免 ARC 的 init 所有权问题导致闪退），
+//     通道名改为 KVC 读 _name。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -59,7 +61,13 @@ static NSString *GMStringify(id obj) {
     @try { return [obj description]; } @catch (NSException *e) { return @"?"; }
 }
 
-static char GMChanKey;
+static NSString *GMChannelName(id ch) {
+    @try {
+        id n = [ch valueForKey:@"name"];
+        if ([n isKindOfClass:[NSString class]]) return (NSString *)n;
+    } @catch (NSException *e) {}
+    return @"";
+}
 
 static void GMLogChannel(NSString *kind, NSString *name, NSString *method, id args) {
     if (name.length == 0) return;
@@ -78,11 +86,9 @@ typedef void (^GMMethodHandler)(id, id);
 static void (*GM_orig_setHandler)(id, SEL, id);
 static void (*GM_orig_invoke1)(id, SEL, NSString*, id);
 static void (*GM_orig_invoke2)(id, SEL, NSString*, id, id);
-static id (*GM_orig_init3)(id, SEL, NSString*, id, id);
-static id (*GM_orig_init4)(id, SEL, NSString*, id, id, id);
 
 static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
-    NSString *name = objc_getAssociatedObject(self, &GMChanKey) ?: @"";
+    NSString *name = GMChannelName(self);
     id wrapped = handler;
     if (handler) {
         wrapped = ^(id call, id result) {
@@ -100,37 +106,21 @@ static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
 }
 
 static void GM_hook_invoke1(id self, SEL _cmd, NSString *method, id arguments) {
-    NSString *name = objc_getAssociatedObject(self, &GMChanKey) ?: @"";
+    NSString *name = GMChannelName(self);
     GMLogChannel(@"native->dart", name, method, arguments);
     GM_orig_invoke1(self, _cmd, method, arguments);
 }
 
 static void GM_hook_invoke2(id self, SEL _cmd, NSString *method, id arguments, id result) {
-    NSString *name = objc_getAssociatedObject(self, &GMChanKey) ?: @"";
+    NSString *name = GMChannelName(self);
     GMLogChannel(@"native->dart", name, method, arguments);
     GM_orig_invoke2(self, _cmd, method, arguments, result);
-}
-
-static id GM_hook_init3(id self, SEL _cmd, NSString *name, id messenger, id codec) {
-    id r = GM_orig_init3(self, _cmd, name, messenger, codec);
-    if (r) objc_setAssociatedObject(r, &GMChanKey, name ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
-    return r;
-}
-
-static id GM_hook_init4(id self, SEL _cmd, NSString *name, id messenger, id codec, id taskQueue) {
-    id r = GM_orig_init4(self, _cmd, name, messenger, codec, taskQueue);
-    if (r) objc_setAssociatedObject(r, &GMChanKey, name ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
-    return r;
 }
 
 static void GMInstallChannelHooks(void) {
     Class c = NSClassFromString(@"FlutterMethodChannel");
     if (!c) return;
     Method m;
-    m = class_getInstanceMethod(c, NSSelectorFromString(@"initWithName:binaryMessenger:codec:"));
-    if (m) { GM_orig_init3 = (void *)method_getImplementation(m); method_setImplementation(m, (IMP)GM_hook_init3); }
-    m = class_getInstanceMethod(c, NSSelectorFromString(@"initWithName:binaryMessenger:codec:taskQueue:"));
-    if (m) { GM_orig_init4 = (void *)method_getImplementation(m); method_setImplementation(m, (IMP)GM_hook_init4); }
     m = class_getInstanceMethod(c, NSSelectorFromString(@"setMethodCallHandler:"));
     if (m) { GM_orig_setHandler = (void *)method_getImplementation(m); method_setImplementation(m, (IMP)GM_hook_setHandler); }
     m = class_getInstanceMethod(c, NSSelectorFromString(@"invokeMethod:arguments:"));
