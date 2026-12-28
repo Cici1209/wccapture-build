@@ -1,4 +1,5 @@
 // GMCrack.m — GIF Master 广告链路
+// v8b: fix link (CFAbsoluteTimeGetCurrent instead of CACurrentMediaTime)
 // v8: time-sliced single-pass scan (all needles per chunk), in-process API probe with fresh token
 // v7: keep mem timer alive (static strong), scan RW regions only, memscan heartbeat
 // v6b: 修复 iOS SDK 编译（去掉 mach_vm.h / mach_vm_read_overwrite → 用 vm_read_overwrite）
@@ -303,7 +304,7 @@ static void GMCheckTokenAt(const char *buf, size_t len, size_t p) {
 static void GMScanMemory(void) {
     @autoreleasepool {
         GMScanRound++;
-        double t0 = CACurrentMediaTime();
+        double t0 = CFAbsoluteTimeGetCurrent();
         const size_t CH = 1024 * 1024;
         if (!GMScanBuf) GMScanBuf = (uint8_t *)malloc(CH);
         NSMutableSet *seen = GMMemSeen;
@@ -351,7 +352,7 @@ static void GMScanMemory(void) {
                         }
                     }
                     cur += chunk;
-                    if (CACurrentMediaTime() - t0 > 0.30) { GMScanCursor = cur; stop = YES; break; }
+                    if (CFAbsoluteTimeGetCurrent() - t0 > 0.30) { GMScanCursor = cur; stop = YES; break; }
                 }
                 if (stop) break;
                 GMScanCursor = regionEnd;
@@ -361,7 +362,7 @@ static void GMScanMemory(void) {
         GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
                  @"type": @"memscan",
                  @"round": @(GMScanRound),
-                 @"ms": @((int)((CACurrentMediaTime() - t0) * 1000)),
+                 @"ms": @((int)((CFAbsoluteTimeGetCurrent() - t0) * 1000)),
                  @"mb": @(totalBytes / (1024 * 1024)),
                  @"hits": @(hits),
                  @"cursor": @(GMScanCursor)});
