@@ -1,7 +1,6 @@
-// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）v3
+// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）
 // 注入后：通道名 / 方法 / 参数 → <Documents>/gmcrack.jsonl；启动 3 秒后弹窗（复制 / 分享 / 清空）
-// v3: 包 handler 前先 Block_copy（Flutter 传入的是栈 block，直接捕获会在块的析构里
-//     objc_release 悬空指针闪退）。
+// v4: 增加 method call 的 result 回调日志 + FlutterEventChannel 事件日志
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -70,10 +69,14 @@ static NSString *GMChannelName(id ch) {
     return @"";
 }
 
-static void GMLogChannel(NSString *kind, NSString *name, NSString *method, id args) {
-    if (name.length == 0) return;
+static BOOL GMShouldLog(NSString *name) {
+    if (name.length == 0) return NO;
     NSString *low = name.lowercaseString;
-    if (!([low containsString:@"gif_master"] || [low containsString:@"reward"] || [low containsString:@"ad"])) return;
+    return [low containsString:@"gif_master"] || [low containsString:@"reward"] || [low containsString:@"ad"];
+}
+
+static void GMLogChannel(NSString *kind, NSString *name, NSString *method, id args) {
+    if (!GMShouldLog(name)) return;
     GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
              @"type": @"mcall",
              @"kind": kind,
@@ -83,6 +86,54 @@ static void GMLogChannel(NSString *kind, NSString *name, NSString *method, id ar
 }
 
 typedef void (^GMMethodHandler)(id, id);
+
+typedef void (^GMResultHandler)(id);
+
+@protocol GMStreamHandlerLike
+- (id)onListenWithArguments:(id)arguments eventSink:(id)events;
+- (id)onCancelWithArguments:(id)arguments;
+@end
+
+@interface GMStreamProxy : NSObject
+@property (nonatomic, strong) id target;
+@property (nonatomic, copy) NSString *channelName;
+@end
+
+@implementation GMStreamProxy
+- (id)onListenWithArguments:(id)arguments eventSink:(id)events {
+    NSString *name = self.channelName ?: @"";
+    id sinkCopy = (__bridge_transfer id)Block_copy((__bridge const void *)events);
+    id wrapped = ^(id event) {
+        if (GMShouldLog(name)) {
+            GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
+                     @"type": @"event",
+                     @"channel": name,
+                     @"event": GMStringify(event)});
+        }
+        ((void (^)(id))sinkCopy)(event);
+    };
+    return [(id<GMStreamHandlerLike>)self.target onListenWithArguments:arguments eventSink:wrapped];
+}
+- (id)onCancelWithArguments:(id)arguments {
+    return [(id<GMStreamHandlerLike>)self.target onCancelWithArguments:arguments];
+}
+@end
+
+static void (*GM_orig_setStream)(id, SEL, id);
+static char GMStreamKey;
+
+static void GM_hook_setStreamHandler(id self, SEL _cmd, id handler) {
+    if (handler) {
+        GMStreamProxy *p = [GMStreamProxy new];
+        p.target = handler;
+        p.channelName = GMChannelName(self);
+        objc_setAssociatedObject(self, &GMStreamKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        GM_orig_setStream(self, _cmd, p);
+    } else {
+        GM_orig_setStream(self, _cmd, nil);
+    }
+}
+
 
 static void (*GM_orig_setHandler)(id, SEL, id);
 static void (*GM_orig_invoke1)(id, SEL, NSString*, id);
@@ -101,7 +152,22 @@ static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
                 args = [call valueForKey:@"arguments"];
             } @catch (NSException *e) {}
             GMLogChannel(@"dart->native", name, m, args);
-            ((GMMethodHandler)copied)(call, result);
+            if (result) {
+                id resultCopied = (__bridge_transfer id)Block_copy((__bridge const void *)result);
+                id resultLog = ^(id r) {
+                    if (GMShouldLog(name)) {
+                        GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
+                                 @"type": @"mresult",
+                                 @"channel": name,
+                                 @"method": m,
+                                 @"result": GMStringify(r)});
+                    }
+                    ((GMResultHandler)resultCopied)(r);
+                };
+                ((GMMethodHandler)copied)(call, resultLog);
+            } else {
+                ((GMMethodHandler)copied)(call, result);
+            }
         };
     }
     GM_orig_setHandler(self, _cmd, wrapped);
@@ -129,6 +195,11 @@ static void GMInstallChannelHooks(void) {
     if (m) { GM_orig_invoke1 = (void *)method_getImplementation(m); method_setImplementation(m, (IMP)GM_hook_invoke1); }
     m = class_getInstanceMethod(c, NSSelectorFromString(@"invokeMethod:arguments:result:"));
     if (m) { GM_orig_invoke2 = (void *)method_getImplementation(m); method_setImplementation(m, (IMP)GM_hook_invoke2); }
+    Class ec = NSClassFromString(@"FlutterEventChannel");
+    if (ec) {
+        Method ms = class_getInstanceMethod(ec, NSSelectorFromString(@"setStreamHandler:"));
+        if (ms) { GM_orig_setStream = (void *)method_getImplementation(ms); method_setImplementation(ms, (IMP)GM_hook_setStreamHandler); }
+    }
 }
 
 static void GMDumpPrefs(void) {
