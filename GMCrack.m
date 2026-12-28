@@ -1,8 +1,14 @@
-// GMCrack.m — GIF Master 广告链路（v5: 拦截奖励广告 load，伪造 show/reward/close 事件）
+// GMCrack.m — GIF Master 广告链路
+// v6: 去掉开屏广告（拦截 gif_master/splash load 不调原生）+ 假 reward 事件保留
+//     + 内存扫描（找 access_token= URL、vip_expired_at、ad-played 字串）
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <Block.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <mach/vm_region.h>
+#include <string.h>
 
 static NSString *GMLogPath(void) {
     static NSString *path;
@@ -148,7 +154,7 @@ static void GMFakeAdFlow(NSString *channel, NSString *method) {
     if (!GMAdSink) return;
     NSInteger gen = ++GMAdGeneration;
     void (^emit)(NSString *, double) = ^(NSString *ev, double delay) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
             if (gen != GMAdGeneration) return;
             id sink = GMAdSink;
             if (!sink) return;
@@ -177,6 +183,9 @@ static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
                 args = [call valueForKey:@"arguments"];
             } @catch (NSException *e) {}
             GMLogChannel(@"dart->native", name, m, args);
+            if ([name isEqualToString:@"gif_master/splash"] && [m isEqualToString:@"load"]) {
+                return;
+            }
             if (GMIsRewardLoad(name, m)) {
                 GMFakeAdFlow(name, m);
                 return;
@@ -212,6 +221,85 @@ static void GM_hook_invoke2(id self, SEL _cmd, NSString *method, id arguments, i
     NSString *name = GMChannelName(self);
     GMLogChannel(@"native->dart", name, method, arguments);
     GM_orig_invoke2(self, _cmd, method, arguments, result);
+}
+
+
+static NSMutableSet *GMMemSeen = nil;
+
+static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t ndlen, NSString *needle, NSMutableSet *seen) {
+    if (!seen) return;
+    size_t st = pos > 80 ? pos - 80 : 0;
+    size_t en = pos + ndlen + 160;
+    if (en > len) en = len;
+    char tmp[512];
+    size_t n = 0;
+    for (size_t i = st; i < en && n < sizeof(tmp) - 1; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        tmp[n++] = (c >= 0x20 && c != 0x7f) ? (char)c : ' ';
+    }
+    tmp[n] = 0;
+    NSString *text = [NSString stringWithUTF8String:tmp];
+    if (!text) return;
+    if ([needle isEqualToString:@"access_token="] && ![text containsString:@"http"] && ![text containsString:@"/api"]) return;
+    @synchronized (seen) {
+        if ([seen containsObject:text]) return;
+        if (seen.count > 300) return;
+        [seen addObject:text];
+    }
+    GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
+             @"type": @"mem",
+             @"needle": needle,
+             @"text": text});
+}
+
+static void GMScanOne(NSString *needle, NSMutableSet *seen) {
+    const char *nd = needle.UTF8String;
+    if (!nd) return;
+    size_t ndl = strlen(nd);
+    if (ndl == 0) return;
+    vm_address_t address = 0;
+    const size_t CH = 1024 * 1024;
+    for (int loops = 0; loops < 20000; loops++) {
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64,
+                                        (vm_region_info_t)&info, &count, &obj);
+        if (kr != KERN_SUCCESS) break;
+        if ((info.protection & VM_PROT_READ) && size > 4096) {
+            vm_address_t cur = address;
+            vm_address_t end = address + size;
+            uint8_t *buf = malloc(CH);
+            if (buf) {
+                while (cur < end) {
+                    size_t chunk = (size_t)(end - cur) > CH ? CH : (size_t)(end - cur);
+                    vm_size_t out = 0;
+                    if (mach_vm_read_overwrite(mach_task_self(), cur, (vm_size_t)chunk, (vm_address_t)buf, &out) == KERN_SUCCESS && out >= ndl) {
+                        for (size_t i = 0; i + ndl <= (size_t)out; i++) {
+                            if (buf[i] == (uint8_t)nd[0] && memcmp(buf + i, nd, ndl) == 0) {
+                                GMReportMemContext((const char *)buf, (size_t)out, i, ndl, needle, seen);
+                            }
+                        }
+                    }
+                    cur += chunk;
+                }
+                free(buf);
+            }
+        }
+        if (size == 0) break;
+        address += size;
+    }
+}
+
+static void GMScanMemory(void) {
+    @autoreleasepool {
+        NSMutableSet *seen = GMMemSeen;
+        if (!seen) { seen = [NSMutableSet new]; GMMemSeen = seen; }
+        GMScanOne(@"access_token=", seen);
+        GMScanOne(@"vip_expired_at", seen);
+        GMScanOne(@"ad-played", seen);
+    }
 }
 
 static void GMInstallChannelHooks(void) {
@@ -290,6 +378,12 @@ static void GMPromptExport(void) {
 
 __attribute__((constructor)) static void GMCrackInit(void) {
     GMInstallChannelHooks();
+    dispatch_source_t memTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
+    if (memTimer) {
+        dispatch_source_set_timer(memTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), (int64_t)(4 * NSEC_PER_SEC), (int64_t)(1 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(memTimer, ^{ GMScanMemory(); });
+        dispatch_resume(memTimer);
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         GMDumpPrefs();
     });
