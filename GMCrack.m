@@ -1,5 +1,5 @@
 // GMCrack.m — GIF Master 广告链路
-// v6: 去掉开屏广告（拦截 gif_master/splash load 不调原生）+ 假 reward 事件保留
+// v6: 去掉开屏广告（拦截 gif_master/splash load 不调原生）+ 假 reward 事件保留（主线程发）
 //     + 内存扫描（找 access_token= URL、vip_expired_at、ad-played 字串）
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -154,7 +154,7 @@ static void GMFakeAdFlow(NSString *channel, NSString *method) {
     if (!GMAdSink) return;
     NSInteger gen = ++GMAdGeneration;
     void (^emit)(NSString *, double) = ^(NSString *ev, double delay) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gen != GMAdGeneration) return;
             id sink = GMAdSink;
             if (!sink) return;
