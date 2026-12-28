@@ -1,4 +1,5 @@
 // GMCrack.m — GIF Master 广告链路
+// v8: time-sliced single-pass scan (all needles per chunk), in-process API probe with fresh token
 // v7: keep mem timer alive (static strong), scan RW regions only, memscan heartbeat
 // v6b: 修复 iOS SDK 编译（去掉 mach_vm.h / mach_vm_read_overwrite → 用 vm_read_overwrite）
 #import <Foundation/Foundation.h>
@@ -225,6 +226,10 @@ static void GM_hook_invoke2(id self, SEL _cmd, NSString *method, id arguments, i
 
 static NSMutableSet *GMMemSeen = nil;
 static dispatch_source_t GMMemTimer = nil;
+static vm_address_t GMScanCursor = 0;
+static int GMScanRound = 0;
+static uint8_t *GMScanBuf = NULL;
+static NSString *GMLastProbeToken = nil;
 
 static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t ndlen, NSString *needle, NSMutableSet *seen) {
     if (!seen) return;
@@ -252,63 +257,114 @@ static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t n
              @"text": text});
 }
 
-static int GMScanOne(NSString *needle, NSMutableSet *seen) {
-    int hits = 0;
-    const char *nd = needle.UTF8String;
-    if (!nd) return 0;
-    size_t ndl = strlen(nd);
-    if (ndl == 0) return 0;
-    vm_address_t address = 0;
-    const size_t CH = 1024 * 1024;
-    for (int loops = 0; loops < 20000; loops++) {
-        vm_size_t size = 0;
-        vm_region_basic_info_data_64_t info;
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t obj = MACH_PORT_NULL;
-        kern_return_t kr = vm_region_64(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64,
-                                        (vm_region_info_t)&info, &count, &obj);
-        if (kr != KERN_SUCCESS) break;
-        if ((info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE) && size > 4096) {
-            vm_address_t cur = address;
-            vm_address_t end = address + size;
-            uint8_t *buf = malloc(CH);
-            if (buf) {
-                while (cur < end) {
-                    size_t chunk = (size_t)(end - cur) > CH ? CH : (size_t)(end - cur);
-                    vm_size_t out = 0;
-                    if (vm_read_overwrite(mach_task_self(), cur, (vm_size_t)chunk, (vm_address_t)buf, &out) == KERN_SUCCESS && out >= ndl) {
-                        for (size_t i = 0; i + ndl <= (size_t)out; i++) {
-                            if (buf[i] == (uint8_t)nd[0] && memcmp(buf + i, nd, ndl) == 0) {
-                                GMReportMemContext((const char *)buf, (size_t)out, i, ndl, needle, seen);
-                                hits++;
-                            }
-                        }
-                    }
-                    cur += chunk;
-                }
-                free(buf);
-            }
-        }
-        if (size == 0) break;
-        address += size;
+static void GMProbeAPIWithToken(NSString *token) {
+    if (token.length < 32) return;
+    @synchronized (GMLock()) {
+        if (GMLastProbeToken && [GMLastProbeToken isEqualToString:token]) return;
+        GMLastProbeToken = [token copy];
     }
-    return hits;
+    NSArray<NSString *> *paths = @[@"ad-records?page=1", @"settings", @"vip-center", @"user/check"];
+    for (NSString *p in paths) {
+        NSString *sep = [p containsString:@"?"] ? @"&" : @"?";
+        NSString *url = [NSString stringWithFormat:@"https://gif-master.nionco.com/api/v1/%@%@access_token=%@", p, sep, token];
+        NSURL *u = [NSURL URLWithString:url];
+        if (!u) continue;
+        NSURLSessionDataTask *t = [[NSURLSession sharedSession] dataTaskWithURL:u completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSString *body = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+            NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)resp statusCode] : 0;
+            GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
+                     @"type": @"api",
+                     @"path": p,
+                     @"code": @(code),
+                     @"err": err ? err.localizedDescription : @"",
+                     @"body": body ?: @""});
+        }];
+        [t resume];
+    }
+}
+
+static void GMCheckTokenAt(const char *buf, size_t len, size_t p) {
+    size_t cnt = 0;
+    while (p + cnt < len && cnt < 200) {
+        char c = buf[p + cnt];
+        BOOL isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!isHex) break;
+        cnt++;
+    }
+    if (cnt < 64) return;
+    char tok[256];
+    size_t m = cnt > 255 ? 255 : cnt;
+    memcpy(tok, buf + p, m);
+    tok[m] = 0;
+    NSString *s = [NSString stringWithUTF8String:tok];
+    if (s) GMProbeAPIWithToken(s.lowercaseString);
 }
 
 static void GMScanMemory(void) {
     @autoreleasepool {
-        static int round = 0;
-        round++;
+        GMScanRound++;
+        double t0 = CACurrentMediaTime();
+        const size_t CH = 1024 * 1024;
+        if (!GMScanBuf) GMScanBuf = (uint8_t *)malloc(CH);
         NSMutableSet *seen = GMMemSeen;
         if (!seen) { seen = [NSMutableSet new]; GMMemSeen = seen; }
-        int hits = 0;
-        hits += GMScanOne(@"access_token=", seen);
-        hits += GMScanOne(@"access_token", seen);
-        hits += GMScanOne(@"vip_expired_at", seen);
-        hits += GMScanOne(@"ad-played", seen);
-        if (round == 1 || round % 10 == 0) {
-            GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]), @"type": @"memscan", @"round": @(round), @"hits": @(hits)});
+        NSArray<NSString *> *needleObjs = @[@"access_token=", @"access_token", @"vip_expired_at", @"ad-played", @"ad_records", @"today_watch", @"user/check"];
+        int nn = (int)needleObjs.count;
+        const char *nds[16]; size_t ndl[16];
+        for (int k = 0; k < nn; k++) { const char *p = needleObjs[k].UTF8String; nds[k] = p; ndl[k] = p ? strlen(p) : 0; }
+        size_t totalBytes = 0; int hits = 0;
+        int guard = 0;
+        if (GMScanBuf) {
+            while (guard++ < 20000) {
+                vm_address_t addr = GMScanCursor;
+                vm_size_t size = 0;
+                vm_region_basic_info_data_64_t info;
+                mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t obj = MACH_PORT_NULL;
+                kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+                                                (vm_region_info_t)&info, &count, &obj);
+                if (kr != KERN_SUCCESS) { GMScanCursor = 0; break; }
+                vm_address_t regionEnd = addr + size;
+                if (regionEnd <= addr) { GMScanCursor = 0; break; }
+                BOOL rw = (info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE) && size > 4096;
+                if (!rw) {
+                    GMScanCursor = regionEnd;
+                    if (GMScanCursor == 0) break;
+                    continue;
+                }
+                vm_address_t cur = (GMScanCursor > addr && GMScanCursor < regionEnd) ? GMScanCursor : addr;
+                BOOL stop = NO;
+                while (cur < regionEnd) {
+                    size_t chunk = (size_t)(regionEnd - cur) > CH ? CH : (size_t)(regionEnd - cur);
+                    vm_size_t out = 0;
+                    if (vm_read_overwrite(mach_task_self(), cur, (vm_size_t)chunk, (vm_address_t)GMScanBuf, &out) == KERN_SUCCESS && out >= 8) {
+                        totalBytes += out;
+                        size_t limit = (size_t)out;
+                        for (size_t i = 0; i < limit; i++) {
+                            for (int k = 0; k < nn; k++) {
+                                if (ndl[k] && i + ndl[k] <= limit && GMScanBuf[i] == (uint8_t)nds[k][0] && memcmp(GMScanBuf + i, nds[k], ndl[k]) == 0) {
+                                    GMReportMemContext((const char *)GMScanBuf, limit, i, ndl[k], needleObjs[k], seen);
+                                    hits++;
+                                    if (k == 0) GMCheckTokenAt((const char *)GMScanBuf, limit, i + ndl[k]);
+                                }
+                            }
+                        }
+                    }
+                    cur += chunk;
+                    if (CACurrentMediaTime() - t0 > 0.30) { GMScanCursor = cur; stop = YES; break; }
+                }
+                if (stop) break;
+                GMScanCursor = regionEnd;
+                if (GMScanCursor == 0) break;
+            }
         }
+        GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
+                 @"type": @"memscan",
+                 @"round": @(GMScanRound),
+                 @"ms": @((int)((CACurrentMediaTime() - t0) * 1000)),
+                 @"mb": @(totalBytes / (1024 * 1024)),
+                 @"hits": @(hits),
+                 @"cursor": @(GMScanCursor)});
     }
 }
 
@@ -390,7 +446,7 @@ __attribute__((constructor)) static void GMCrackInit(void) {
     GMInstallChannelHooks();
     GMMemTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
     if (GMMemTimer) {
-        dispatch_source_set_timer(GMMemTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), (int64_t)(4 * NSEC_PER_SEC), (int64_t)(1 * NSEC_PER_SEC));
+        dispatch_source_set_timer(GMMemTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), (int64_t)(1 * NSEC_PER_SEC), (int64_t)(200 * NSEC_PER_MSEC));
         dispatch_source_set_event_handler(GMMemTimer, ^{ GMScanMemory(); });
         dispatch_resume(GMMemTimer);
     }
