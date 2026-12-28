@@ -23,4 +23,4 @@
 2. 去商城走「下载」流程
 3. 微信划掉重开 → 弹窗 → 「分享日志文件」存到文件，或「复制全部」
 
-<!-- build trigger: v8 re-queue 14 -->
+<!-- build trigger: v8 re-queue 15 -->
