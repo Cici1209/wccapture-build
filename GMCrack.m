@@ -1,4 +1,5 @@
 // GMCrack.m — GIF Master 广告链路
+// v9: probe only exact-160-hex tokens once (set dedupe, cap 3), first-byte dispatch scan, more needles
 // v8b: fix link (CFAbsoluteTimeGetCurrent instead of CACurrentMediaTime)
 // v8: time-sliced single-pass scan (all needles per chunk), in-process API probe with fresh token
 // v7: keep mem timer alive (static strong), scan RW regions only, memscan heartbeat
@@ -10,6 +11,7 @@
 #include <mach/mach.h>
 #include <mach/vm_region.h>
 #include <string.h>
+#include <stdint.h>
 
 static NSString *GMLogPath(void) {
     static NSString *path;
@@ -230,7 +232,8 @@ static dispatch_source_t GMMemTimer = nil;
 static vm_address_t GMScanCursor = 0;
 static int GMScanRound = 0;
 static uint8_t *GMScanBuf = NULL;
-static NSString *GMLastProbeToken = nil;
+static NSMutableSet *GMProbedTokens = nil;
+static NSInteger GMProbeCount = 0;
 
 static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t ndlen, NSString *needle, NSMutableSet *seen) {
     if (!seen) return;
@@ -259,11 +262,15 @@ static void GMReportMemContext(const char *buf, size_t len, size_t pos, size_t n
 }
 
 static void GMProbeAPIWithToken(NSString *token) {
-    if (token.length < 32) return;
+    if (token.length != 160) return;
     @synchronized (GMLock()) {
-        if (GMLastProbeToken && [GMLastProbeToken isEqualToString:token]) return;
-        GMLastProbeToken = [token copy];
+        if (!GMProbedTokens) GMProbedTokens = [NSMutableSet set];
+        if ([GMProbedTokens containsObject:token]) return;
+        if (GMProbeCount >= 3) return;
+        [GMProbedTokens addObject:token];
+        GMProbeCount++;
     }
+    NSString *tok8 = [token substringToIndex:8];
     NSArray<NSString *> *paths = @[@"ad-records?page=1", @"settings", @"vip-center", @"user/check"];
     for (NSString *p in paths) {
         NSString *sep = [p containsString:@"?"] ? @"&" : @"?";
@@ -276,6 +283,7 @@ static void GMProbeAPIWithToken(NSString *token) {
             GMEmit(@{@"t": @([[NSDate date] timeIntervalSince1970]),
                      @"type": @"api",
                      @"path": p,
+                     @"tok": tok8,
                      @"code": @(code),
                      @"err": err ? err.localizedDescription : @"",
                      @"body": body ?: @""});
@@ -292,7 +300,7 @@ static void GMCheckTokenAt(const char *buf, size_t len, size_t p) {
         if (!isHex) break;
         cnt++;
     }
-    if (cnt < 64) return;
+    if (cnt != 160) return;
     char tok[256];
     size_t m = cnt > 255 ? 255 : cnt;
     memcpy(tok, buf + p, m);
@@ -309,10 +317,11 @@ static void GMScanMemory(void) {
         if (!GMScanBuf) GMScanBuf = (uint8_t *)malloc(CH);
         NSMutableSet *seen = GMMemSeen;
         if (!seen) { seen = [NSMutableSet new]; GMMemSeen = seen; }
-        NSArray<NSString *> *needleObjs = @[@"access_token=", @"access_token", @"vip_expired_at", @"ad-played", @"ad_records", @"today_watch", @"user/check"];
+        NSArray<NSString *> *needleObjs = @[@"access_token=", @"access_token", @"vip_expired_at", @"ad-played", @"ad_records", @"today_watch", @"user/check", @"watch_times", @"watch_records", @"signin"];
         int nn = (int)needleObjs.count;
         const char *nds[16]; size_t ndl[16];
-        for (int k = 0; k < nn; k++) { const char *p = needleObjs[k].UTF8String; nds[k] = p; ndl[k] = p ? strlen(p) : 0; }
+        uint16_t fmap[256]; memset(fmap, 0, sizeof(fmap));
+        for (int k = 0; k < nn; k++) { const char *p = needleObjs[k].UTF8String; nds[k] = p; ndl[k] = p ? strlen(p) : 0; if (p) fmap[(unsigned char)p[0]] |= (uint16_t)(1u << k); }
         size_t totalBytes = 0; int hits = 0;
         int guard = 0;
         if (GMScanBuf) {
@@ -342,8 +351,11 @@ static void GMScanMemory(void) {
                         totalBytes += out;
                         size_t limit = (size_t)out;
                         for (size_t i = 0; i < limit; i++) {
+                            uint16_t m = fmap[GMScanBuf[i]];
+                            if (!m) continue;
                             for (int k = 0; k < nn; k++) {
-                                if (ndl[k] && i + ndl[k] <= limit && GMScanBuf[i] == (uint8_t)nds[k][0] && memcmp(GMScanBuf + i, nds[k], ndl[k]) == 0) {
+                                if (!(m & (uint16_t)(1u << k))) continue;
+                                if (ndl[k] && i + ndl[k] <= limit && memcmp(GMScanBuf + i, nds[k], ndl[k]) == 0) {
                                     GMReportMemContext((const char *)GMScanBuf, limit, i, ndl[k], needleObjs[k], seen);
                                     hits++;
                                     if (k == 0) GMCheckTokenAt((const char *)GMScanBuf, limit, i + ndl[k]);
@@ -352,7 +364,7 @@ static void GMScanMemory(void) {
                         }
                     }
                     cur += chunk;
-                    if (CFAbsoluteTimeGetCurrent() - t0 > 0.30) { GMScanCursor = cur; stop = YES; break; }
+                    if (CFAbsoluteTimeGetCurrent() - t0 > 0.45) { GMScanCursor = cur; stop = YES; break; }
                 }
                 if (stop) break;
                 GMScanCursor = regionEnd;
