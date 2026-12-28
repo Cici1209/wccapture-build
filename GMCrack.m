@@ -1,6 +1,4 @@
-// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）
-// 注入后：通道名 / 方法 / 参数 → <Documents>/gmcrack.jsonl；启动 3 秒后弹窗（复制 / 分享 / 清空）
-// v4: 增加 method call 的 result 回调日志 + FlutterEventChannel 事件日志
+// GMCrack.m — GIF Master 广告链路（v5: 拦截奖励广告 load，伪造 show/reward/close 事件）
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -69,6 +67,9 @@ static NSString *GMChannelName(id ch) {
     return @"";
 }
 
+static id GMAdSink = nil;
+static NSInteger GMAdGeneration = 0;
+
 static BOOL GMShouldLog(NSString *name) {
     if (name.length == 0) return NO;
     NSString *low = name.lowercaseString;
@@ -112,6 +113,9 @@ typedef void (^GMResultHandler)(id);
         }
         ((void (^)(id))sinkCopy)(event);
     };
+    if ([name isEqualToString:@"gif_ad_event"]) {
+        GMAdSink = wrapped;
+    }
     return [(id<GMStreamHandlerLike>)self.target onListenWithArguments:arguments eventSink:wrapped];
 }
 - (id)onCancelWithArguments:(id)arguments {
@@ -135,6 +139,27 @@ static void GM_hook_setStreamHandler(id self, SEL _cmd, id handler) {
 }
 
 
+static BOOL GMIsRewardLoad(NSString *channel, NSString *method) {
+    return [method isEqualToString:@"load"] && [channel hasPrefix:@"gif_ad_method_"];
+}
+
+static void GMFakeAdFlow(NSString *channel, NSString *method) {
+    if (!GMIsRewardLoad(channel, method)) return;
+    if (!GMAdSink) return;
+    NSInteger gen = ++GMAdGeneration;
+    void (^emit)(NSString *, double) = ^(NSString *ev, double delay) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gen != GMAdGeneration) return;
+            id sink = GMAdSink;
+            if (!sink) return;
+            ((void (^)(id))sink)(ev);
+        });
+    };
+    emit(@"show", 0.2);
+    emit(@"reward", 0.7);
+    emit(@"close", 0.9);
+}
+
 static void (*GM_orig_setHandler)(id, SEL, id);
 static void (*GM_orig_invoke1)(id, SEL, NSString*, id);
 static void (*GM_orig_invoke2)(id, SEL, NSString*, id, id);
@@ -152,6 +177,10 @@ static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
                 args = [call valueForKey:@"arguments"];
             } @catch (NSException *e) {}
             GMLogChannel(@"dart->native", name, m, args);
+            if (GMIsRewardLoad(name, m)) {
+                GMFakeAdFlow(name, m);
+                return;
+            }
             if (result) {
                 id resultCopied = (__bridge_transfer id)Block_copy((__bridge const void *)result);
                 id resultLog = ^(id r) {
