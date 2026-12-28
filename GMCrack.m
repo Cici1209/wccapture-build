@@ -1,10 +1,11 @@
-// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）v2
+// GMCrack.m — GIF Master 广告链路诊断钩子（Flutter MethodChannel 记录）v3
 // 注入后：通道名 / 方法 / 参数 → <Documents>/gmcrack.jsonl；启动 3 秒后弹窗（复制 / 分享 / 清空）
-// v2: 不再 swizzle initWithName:...（避免 ARC 的 init 所有权问题导致闪退），
-//     通道名改为 KVC 读 _name。
+// v3: 包 handler 前先 Block_copy（Flutter 传入的是栈 block，直接捕获会在块的析构里
+//     objc_release 悬空指针闪退）。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <Block.h>
 
 static NSString *GMLogPath(void) {
     static NSString *path;
@@ -91,6 +92,7 @@ static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
     NSString *name = GMChannelName(self);
     id wrapped = handler;
     if (handler) {
+        id copied = (__bridge_transfer id)Block_copy((__bridge const void *)handler);
         wrapped = ^(id call, id result) {
             NSString *m = @"";
             id args = nil;
@@ -99,7 +101,7 @@ static void GM_hook_setHandler(id self, SEL _cmd, id handler) {
                 args = [call valueForKey:@"arguments"];
             } @catch (NSException *e) {}
             GMLogChannel(@"dart->native", name, m, args);
-            ((GMMethodHandler)handler)(call, result);
+            ((GMMethodHandler)copied)(call, result);
         };
     }
     GM_orig_setHandler(self, _cmd, wrapped);
