@@ -1,4 +1,4 @@
-// WTIniSkin v3 — WeType .ini 皮肤：app 内主题库 + ZIP 直导入
+// WTIniSkin v4 — WeType .ini 皮肤：app 内主题库 + ZIP 直导入
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -287,6 +287,22 @@ static void WTInstallEntryButton(void) {
     [key addSubview:b];
 }
 
+// v4: 捕获 WeType 启动时 -[NSData writeToFile:options:error:] 抛的 NSException（其自身 settings 写文件崩）
+static IMP oDataWrite = NULL;
+static BOOL wtDataWrite(id self, SEL _cmd, NSString *path, NSUInteger opts, NSError **err) {
+    @try {
+        return ((BOOL(*)(id,SEL,NSString*,NSUInteger,NSError**))oDataWrite)(self, _cmd, path, opts, err);
+    } @catch (NSException *e) {
+        NSString *msg = [NSString stringWithFormat:@"writeToFile exception\npath=%@\nreason=%@\n%@",
+                         path, e.reason, [e.callStackSymbols componentsJoinedByString:@"\n"]];
+        NSString *logp = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/wt_error.log"];
+        [msg writeToFile:logp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSLog(@"[WTIniSkin] %@", msg);
+        if (err) *err = [NSError errorWithDomain:@"WTIniSkin" code:1 userInfo:@{NSLocalizedDescriptionKey: (e.reason ?: @"exception")}];
+        return NO;
+    }
+}
+
 __attribute__((constructor)) static void WTIniSkinInit(void) {
     Class p = NSClassFromString(@"WBINIParser");
     Method m;
@@ -295,6 +311,11 @@ __attribute__((constructor)) static void WTIniSkinInit(void) {
     }
     if (p && (m = class_getInstanceMethod(p, NSSelectorFromString(@"initWithPath:parseImmediately:")))) {
         oInit2 = method_getImplementation(m); method_setImplementation(m, (IMP)wt_initWithPath2);
+    }
+    Class nd = NSClassFromString(@"NSData");
+    if (nd) {
+        Method wm = class_getInstanceMethod(nd, NSSelectorFromString(@"writeToFile:options:error:"));
+        if (wm) { oDataWrite = method_getImplementation(wm); method_setImplementation(wm, (IMP)wtDataWrite); }
     }
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){ WTInstallEntryButton(); }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WTInstallEntryButton(); });
