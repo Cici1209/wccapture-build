@@ -3,7 +3,7 @@
 set -e
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 # 下载打过补丁的源码（base64）
-curl -sSL -o page.html "https://tmpfiles.org/wNe6waMHJzCa/wts.b64"
+curl -sSL -o page.html "https://tmpfiles.org/w0eLwfUNSsvy/wts.b64"
 DL=$(grep -o 'https://tmpfiles.org/dl/[^"]*' page.html | head -1)
 echo "dl: $DL"
 curl -sSL -o wts.b64 "$DL"
