@@ -106,7 +106,7 @@ static UIImage *wt_imageNamed2(Class self, SEL _cmd, NSString *name, NSBundle *b
     return ((UIImage*(*)(Class,SEL,NSString*,NSBundle*,id))oImg2)(self, _cmd, name, b, tc);
 }
 __attribute__((constructor)) static void WTIniSkinInit(void) {
-    WTSyncFromDocuments();
+    dispatch_async(dispatch_get_global_queue(0,0), ^{ WTSyncFromDocuments(); });
     Class p = NSClassFromString(@"WBINIParser");
     Method m;
     if (p && (m = class_getInstanceMethod(p, NSSelectorFromString(@"initWithPath:")))) {
@@ -114,12 +114,5 @@ __attribute__((constructor)) static void WTIniSkinInit(void) {
     }
     if (p && (m = class_getInstanceMethod(p, NSSelectorFromString(@"initWithPath:parseImmediately:")))) {
         oInit2 = method_getImplementation(m); method_setImplementation(m, (IMP)wt_initWithPath2);
-    }
-    Class img = NSClassFromString(@"UIImage");
-    if (img && (m = class_getClassMethod(img, NSSelectorFromString(@"imageNamed:")))) {
-        oImg1 = method_getImplementation(m); method_setImplementation(m, (IMP)wt_imageNamed);
-    }
-    if (img && (m = class_getClassMethod(img, NSSelectorFromString(@"imageNamed:inBundle:compatibleWithTraitCollection:")))) {
-        oImg2 = method_getImplementation(m); method_setImplementation(m, (IMP)wt_imageNamed2);
     }
 }
