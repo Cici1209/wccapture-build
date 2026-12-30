@@ -1,8 +1,8 @@
 #!/bin/sh
-# WeTypeSkin 0.7.28 液态玻璃修补版 v3（UIGlassEffect tint 低 alpha，保留玻璃通透）：编 Keyboard + Panel
+# WeTypeSkin 0.7.28 液态玻璃修补版 v4（tint 30% + 液态下玻璃容器圆角裁剪）：编 Keyboard + Panel
 set -e
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-curl -sSL -o page.html "https://tmpfiles.org/wpe7w2TX10N0/wts3.b64"
+curl -sSL -o page.html "https://tmpfiles.org/wFeCwvdaUZRr/wts4.b64"
 DL=$(grep -o 'https://tmpfiles.org/dl/[^"]*' page.html | head -1)
 echo "dl: $DL"
 curl -sSL -o wts.b64 "$DL"
@@ -29,4 +29,4 @@ clang -arch arm64 -miphoneos-version-min=15.1 -isysroot "$SDK" -fobjc-arc -dynam
 cd ..
 tar czf WCCapture.dylib WeTypeSkin-Keyboard.dylib WeTypeSkin-Panel.dylib
 ls -la WCCapture.dylib
-echo "built liquid-patched WeTypeSkin v3 (tar)"
+echo "built liquid-patched WeTypeSkin v4 (tar)"
