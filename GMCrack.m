@@ -5,6 +5,11 @@
 #import <zlib.h>
 #import <Security/Security.h>
 
+// 私有 API 声明（Security 框架里没公开头文件）
+typedef struct __SecTask *SecTaskRef;
+extern SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator);
+extern CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef task, CFStringRef entitlement, CFErrorRef *error);
+
 static NSString *gSkin = nil;
 static NSString *gSkinDir = nil;
 static IMP oInit1, oInit2;
@@ -148,7 +153,6 @@ static NSInteger WTImportZip(NSData *zip) {
     [fm removeItemAtPath:tmp error:nil];
     if (WTUnzipTo(zip, tmp) <= 0) { [fm removeItemAtPath:tmp error:nil]; return -1; }
     NSInteger skins = 0;
-    // 找所有含 style.ini 的目录（深挖）
     NSDirectoryEnumerator *en = [fm enumeratorAtPath:tmp];
     NSMutableArray *roots = [NSMutableArray array];
     for (NSString *rel in en) {
