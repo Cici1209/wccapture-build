@@ -32,7 +32,32 @@ static void WTLoadSelection(void) {
                      [@"WeTypeThemeAssets/ini_skins/" stringByAppendingString:name]];
     BOOL isDir = NO;
     gSkin = [name copy];
-    gSkinDir = ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) ? [dir copy] : nil;
+    if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) { gSkinDir = [dir copy]; return; }
+    // 兜底：文件 app 可见的 Documents/ini_skins/<name>
+    NSString *dd = [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"]
+                    stringByAppendingPathComponent:[@"ini_skins/" stringByAppendingString:name]];
+    if ([fm fileExistsAtPath:dd isDirectory:&isDir] && isDir) { gSkinDir = [dd copy]; return; }
+    gSkinDir = nil;
+}
+static void WTSyncFromDocuments(void) {
+    // 仅在主 app (bundle=com.tencent.wetype) 里把 Documents/ini_skins 搬到共享目录
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+    NSString *src = [docs stringByAppendingPathComponent:@"ini_skins"];
+    NSString *dst = [WTThemesRoot() stringByAppendingPathComponent:@"WeTypeThemeAssets/ini_skins"];
+    BOOL d=NO; if (![fm fileExistsAtPath:src isDirectory:&d] || !d) return;
+    if (![fm fileExistsAtPath:dst]) [fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:src error:nil]) {
+        NSString *s2=[src stringByAppendingPathComponent:n], *d2=[dst stringByAppendingPathComponent:n];
+        BOOL isD=NO; if (![fm fileExistsAtPath:s2 isDirectory:&isD] || !isD) continue;
+        [fm removeItemAtPath:d2 error:nil];
+        [fm copyItemAtPath:s2 toPath:d2 error:nil];
+    }
+    NSString *tf=[docs stringByAppendingPathComponent:@"ini_skin.txt"];
+    if ([fm fileExistsAtPath:tf]) {
+        [fm removeItemAtPath:[WTThemesRoot() stringByAppendingPathComponent:@"ini_skin.txt"] error:nil];
+        [fm copyItemAtPath:tf toPath:[WTThemesRoot() stringByAppendingPathComponent:@"ini_skin.txt"] error:nil];
+    }
 }
 static void WTMaybeReload(void) {
     static NSDate *last = nil;
@@ -81,6 +106,7 @@ static UIImage *wt_imageNamed2(Class self, SEL _cmd, NSString *name, NSBundle *b
     return ((UIImage*(*)(Class,SEL,NSString*,NSBundle*,id))oImg2)(self, _cmd, name, b, tc);
 }
 __attribute__((constructor)) static void WTIniSkinInit(void) {
+    WTSyncFromDocuments();
     Class p = NSClassFromString(@"WBINIParser");
     Method m;
     if (p && (m = class_getInstanceMethod(p, NSSelectorFromString(@"initWithPath:")))) {
