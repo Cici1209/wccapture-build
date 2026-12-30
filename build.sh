@@ -1,8 +1,8 @@
 #!/bin/sh
-# WeTypeSkin 0.7.28 液态玻璃修补版：编 Keyboard + Panel 两个 dylib
+# WeTypeSkin 0.7.28 液态玻璃修补版 v2（液态下不铺垫色，让 UIGlassEffect 透出后面）：编 Keyboard + Panel
 set -e
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-curl -sSL -o page.html "https://tmpfiles.org/w0eLwfUNSsvy/wts.b64"
+curl -sSL -o page.html "https://tmpfiles.org/wreUwiHdFvom/wts2.b64"
 DL=$(grep -o 'https://tmpfiles.org/dl/[^"]*' page.html | head -1)
 echo "dl: $DL"
 curl -sSL -o wts.b64 "$DL"
@@ -30,4 +30,4 @@ cd ..
 ls -la WeTypeSkin-Keyboard.dylib WeTypeSkin-Panel.dylib
 tar czf WCCapture.dylib WeTypeSkin-Keyboard.dylib WeTypeSkin-Panel.dylib
 ls -la WCCapture.dylib
-echo "built liquid-patched WeTypeSkin Keyboard+Panel (tar)"
+echo "built liquid-patched WeTypeSkin v2 (tar)"
